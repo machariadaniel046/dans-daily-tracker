@@ -1,0 +1,385 @@
+<!<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Dan's Daily Tracker</title>
+  <style>
+    :root{
+      --bg:#eaf6f4;
+      --card:#ffffff;
+      --accent:#007f7f; /* teal-green */
+      --accent-2:#00bfa5;
+      --muted:#6b6b6b;
+      --danger:#d9534f;
+      --radius:12px;
+      --pad:14px;
+      font-family: Inter, "Helvetica Neue", Arial, sans-serif;
+    }
+    html,body{height:100%;margin:0;background:var(--bg);color:#0b0b0b}
+    .wrap{max-width:980px;margin:18px auto;padding:12px;}
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+    header h1{margin:0;font-size:20px;color:var(--accent)}
+    header .controls{display:flex;gap:8px;align-items:center}
+    .card{background:var(--card);border-radius:var(--radius);box-shadow:0 6px 18px rgba(0,0,0,0.06);padding:var(--pad);margin-bottom:12px}
+    .months{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+    .month-btn{background:linear-gradient(90deg,var(--accent),var(--accent-2));color:white;padding:12px;border-radius:10px;text-align:center;cursor:pointer;font-weight:600}
+    .month-row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+    .month-row small{color:var(--muted)}
+    .expand{margin-top:10px}
+    .day-table{width:100%;border-collapse:collapse;margin-top:8px}
+    .day-table th,.day-table td{padding:8px;border-bottom:1px solid #eee;text-align:center;font-size:13px}
+    .day-table th{background:#f0fffb;color:var(--accent);position:sticky;top:0}
+    input[type="number"], input[type="text"], select{padding:6px;border-radius:6px;border:1px solid #d7dedc;text-align:center}
+    .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    .btn{background:var(--accent);color:white;padding:8px 12px;border:none;border-radius:8px;cursor:pointer}
+    .btn.secondary{background:#fff;color:var(--accent);border:1px solid var(--accent)}
+    .summary{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:8px}
+    .small-card{background:#f7fffd;padding:8px;border-radius:8px;min-width:150px}
+    .muted{color:var(--muted);font-size:13px}
+    .hidden{display:none}
+    .export{background:linear-gradient(90deg,var(--accent-2),var(--accent));color:white;padding:8px 12px;border-radius:8px;border:none}
+    footer{font-size:13px;color:var(--muted);text-align:center;margin-top:12px}
+    @media (max-width:520px){
+      .months{grid-template-columns:repeat(2,1fr)}
+      .small-card{min-width:120px}
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Dan's Daily Tracker — KES</h1>
+      <div class="controls">
+        <select id="yearSelect"></select>
+        <button class="btn" onclick="saveAll()">Save</button>
+        <button class="btn secondary" onclick="loadAll()">Load</button>
+        <button class="btn secondary" onclick="resetAll()">Reset</button>
+        <button class="btn" onclick="exportCSV()">Export CSV</button>
+      </div>
+    </header>
+
+    <div class="card">
+      <div class="muted">Tap a month to open its daily entries. Totals & % used update live.</div>
+      <div style="height:8px"></div>
+      <div class="months" id="monthsContainer"></div>
+    </div>
+
+    <div id="expandedContainer"></div>
+
+    <footer>Saved locally in your browser. Use "Save" before leaving to ensure data is written.</footer>
+  </div>
+
+<script>
+/* ======== Data model ======== */
+const monthNames = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+const STORAGE_KEY = "dans_daily_tracker_v1";
+
+/* initialize years dropdown (current year and +1/-1) */
+const yearSelect = document.getElementById('yearSelect');
+const now = new Date();
+const currentYear = now.getFullYear();
+for(let y = currentYear-1; y <= currentYear+1; y++){
+  const opt = document.createElement('option'); opt.value = y; opt.innerText = y;
+  if(y===currentYear) opt.selected = true;
+  yearSelect.appendChild(opt);
+}
+yearSelect.onchange = () => { renderMonths(); clearExpanded(); };
+
+/* structure: data[year][monthName] = {budget: number, days: {earn, exp} indexed by day-1 } */
+let data = {};
+
+/* helpers */
+function initYear(year){
+  if(!data[year]) {
+    data[year] = {};
+    monthNames.forEach(m => {
+      data[year][m] = { budget: 0, days: Array(31).fill(null).map(()=>({earn:0,exp:0})) };
+    });
+  }
+}
+
+/* load from storage if exists */
+function loadAll(){
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if(raw){
+    try{
+      data = JSON.parse(raw);
+      // ensure current year exists
+      initYear(yearSelect.value);
+      renderMonths();
+      clearExpanded();
+      alert("✅ Data loaded from storage.");
+      return;
+    }catch(e){
+      console.error(e);
+    }
+  }
+  // if none
+  initYear(yearSelect.value);
+  renderMonths();
+  clearExpanded();
+  alert("No saved data found — new storage initialized.");
+}
+
+/* save to localStorage */
+function saveAll(){
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+}
+
+/* reset (clear) storage replacement */
+function resetAll(){
+  if(!confirm("Erase ALL saved data? This will clear stored budgets and daily entries.")) return;
+  data = {};
+  initYear(yearSelect.value);
+  renderMonths();
+  clearExpanded();
+  saveAll();
+  alert("All cleared.");
+}
+
+/* compute days in a month for a year */
+function daysInMonth(year, monthIndex){
+  // monthIndex 0..11
+  return new Date(year, monthIndex+1, 0).getDate();
+}
+
+/* render months grid */
+function renderMonths(){
+  const container = document.getElementById('monthsContainer');
+  container.innerHTML = "";
+  const y = yearSelect.value;
+  initYear(y);
+  monthNames.forEach((m, idx) => {
+    const block = document.createElement('div');
+    block.className = 'card';
+    block.style.padding = '10px';
+    const totalEarn = data[y][m].days.reduce((s,d)=>s + (parseFloat(d.earn)||0),0);
+    const totalExp  = data[y][m].days.reduce((s,d)=>s + (parseFloat(d.exp)||0),0);
+    const budget = parseFloat(data[y][m].budget) || 0;
+    const pct = budget>0 ? ((totalExp / budget)*100).toFixed(2) + '%' : '-';
+    block.innerHTML = `
+      <div class="month-row">
+        <div>
+          <div style="font-weight:700">${m}</div>
+          <small class="muted">${y}</small>
+        </div>
+        <div style="text-align:right">
+          <div class="muted" style="font-size:13px">Earned: <strong>KES ${totalEarn}</strong></div>
+          <div class="muted" style="font-size:13px">Spent: <strong>KES ${totalExp}</strong></div>
+          <div class="muted" style="font-size:13px">Budget: <strong>KES ${budget}</strong></div>
+          <div style="margin-top:6px"><button class="month-btn" onclick="openMonth('${m}')">Open</button></div>
+        </div>
+      </div>
+    `;
+    container.appendChild(block);
+  });
+}
+
+/* clear expanded view */
+function clearExpanded(){ document.getElementById('expandedContainer').innerHTML = ''; }
+
+/* open a month to manage daily entries */
+function openMonth(monthName){
+  const y = parseInt(yearSelect.value);
+  initYear(y);
+  const monthIdx = monthNames.indexOf(monthName);
+  const daysCount = daysInMonth(y, monthIdx);
+  const container = document.getElementById('expandedContainer');
+  const monthData = data[y][monthName];
+
+  container.innerHTML = `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div>
+          <h2 style="margin:0">${monthName} ${y}</h2>
+          <div class="muted">Daily entries for each day. Leave 0 if no value.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <div>
+            <div class="muted" style="font-size:12px">Planned Budget (KES)</div>
+            <input id="budgetInput" type="number" value="${monthData.budget||0}" style="width:130px" />
+          </div>
+          <div class="summary">
+            <div class="small-card"><div class="muted">Total Earn</div><div id="totalEarn" style="font-weight:700">0</div></div>
+            <div class="small-card"><div class="muted">Total Exp</div><div id="totalExp" style="font-weight:700">0</div></div>
+            <div class="small-card"><div class="muted">Net</div><div id="totalNet" style="font-weight:700">0</div></div>
+            <div class="small-card"><div class="muted">% Used</div><div id="percentUsed" style="font-weight:700">-</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="expand">
+        <table class="day-table" id="dayTable">
+          <thead>
+            <tr><th>Day</th><th>Earnings (KES)</th><th>Expenses (KES)</th><th>Net</th></tr>
+          </thead>
+          <tbody id="dayBody"></tbody>
+        </table>
+
+        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" onclick="saveMonth('${monthName}')">Save Month</button>
+          <button class="btn secondary" onclick="fillZeros('${monthName}')">Fill zeros</button>
+          <button class="btn secondary" onclick="clearMonth('${monthName}')">Clear month</button>
+          <button class="btn" onclick="closeExpanded()">Close</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // create rows for daysCount
+  const dayBody = document.getElementById('dayBody');
+  dayBody.innerHTML = '';
+  for(let d=1; d<=daysCount; d++){
+    const existing = monthData.days[d-1] || {earn:0,exp:0};
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${d}</td>
+      <td><input type="number" min="0" step="0.01" value="${existing.earn||0}" id="earn-${d}" onchange="onChangeDay('${monthName}',${d})"></td>
+      <td><input type="number" min="0" step="0.01" value="${existing.exp||0}" id="exp-${d}" onchange="onChangeDay('${monthName}',${d})"></td>
+      <td id="net-${d}">${(existing.earn||0) - (existing.exp||0)}</td>
+    `;
+    dayBody.appendChild(tr);
+  }
+
+  // attach budget input listener
+  document.getElementById('budgetInput').onchange = () => {
+    const val = parseFloat(document.getElementById('budgetInput').value) || 0;
+    data[y][monthName].budget = val;
+    updateMonthSummary(monthName);
+    renderMonths();
+  };
+
+  // initial summary calc
+  updateMonthSummary(monthName);
+  // scroll to expanded
+  window.scrollTo({top: document.getElementById('expandedContainer').offsetTop - 20, behavior:'smooth'});
+}
+
+function onChangeDay(monthName, day){
+  const y = parseInt(yearSelect.value);
+  const earnEl = document.getElementById(`earn-${day}`);
+  const expEl = document.getElementById(`exp-${day}`);
+  let earn = parseFloat(earnEl.value) || 0;
+  let exp = parseFloat(expEl.value) || 0;
+  data[y][monthName].days[day-1] = {earn, exp};
+  document.getElementById(`net-${day}`).innerText = (earn - exp).toFixed(2);
+  updateMonthSummary(monthName);
+  renderMonths();
+}
+
+/* update summary numbers for open month */
+function updateMonthSummary(monthName){
+  const y = parseInt(yearSelect.value);
+  const monthIdx = monthNames.indexOf(monthName);
+  const daysCount = daysInMonth(y, monthIdx);
+  const monthData = data[y][monthName];
+  let totalEarn = 0, totalExp = 0;
+  for(let i=0;i<daysCount;i++){
+    const d = monthData.days[i] || {earn:0,exp:0};
+    totalEarn += parseFloat(d.earn) || 0;
+    totalExp  += parseFloat(d.exp) || 0;
+  }
+  const net = totalEarn - totalExp;
+  const budget = parseFloat(monthData.budget) || 0;
+  const percent = budget>0 ? ((totalExp / budget) * 100).toFixed(2) + '%' : '-';
+  const te = document.getElementById('totalEarn');
+  const tx = document.getElementById('totalExp');
+  const tn = document.getElementById('totalNet');
+  const tp = document.getElementById('percentUsed');
+  if(te) te.innerText = `KES ${totalEarn.toFixed(2)}`;
+  if(tx) tx.innerText = `KES ${totalExp.toFixed(2)}`;
+  if(tn) tn.innerText = `KES ${net.toFixed(2)}`;
+  if(tp) tp.innerText = percent;
+}
+
+/* Save current open month and persist */
+function saveMonth(monthName){
+  const y = parseInt(yearSelect.value);
+  // ensure days array length 31
+  if(!data[y][monthName]) initYear(y);
+  // already updated on change; save persist
+  saveAll();
+  alert(`${monthName} saved for ${y}.`);
+  renderMonths();
+}
+
+/* fill zeros for all days in this month (useful to initialize) */
+function fillZeros(monthName){
+  const y = parseInt(yearSelect.value);
+  const idx = monthNames.indexOf(monthName);
+  const len = daysInMonth(y, idx);
+  for(let i=0;i<len;i++){
+    data[y][monthName].days[i] = data[y][monthName].days[i] || {earn:0,exp:0};
+  }
+  // re-open month to refresh inputs
+  openMonth(monthName);
+}
+
+/* clear all entries for a month */
+function clearMonth(monthName){
+  if(!confirm("Clear all entries for this month?")) return;
+  const y = parseInt(yearSelect.value);
+  data[y][monthName].days = Array(31).fill(null).map(()=>({earn:0,exp:0}));
+  data[y][monthName].budget = 0;
+  saveAll();
+  openMonth(monthName);
+  renderMonths();
+}
+
+/* close expanded panel */
+function closeExpanded(){ clearExpanded(); }
+
+/* export CSV of selected year */
+function exportCSV(){
+  const y = parseInt(yearSelect.value);
+  initYear(y);
+  let rows = [["Year","Month","Day","Earnings","Expenses","Net","Budget"]];
+  monthNames.forEach((m,mi)=>{
+    const len = daysInMonth(y, mi);
+    const monthData = data[y][m];
+    for(let d=1; d<=len; d++){
+      const rec = monthData.days[d-1] || {earn:0,exp:0};
+      rows.push([y,m,d,rec.earn||0,rec.exp||0,( (rec.earn||0) - (rec.exp||0) ), monthData.budget||0]);
+    }
+  });
+  const csv = rows.map(r => r.map(c => `"${(""+c).replace(/"/g,'""')}"`).join(",")).join("\n");
+  const blob = new Blob([csv], {type: 'text/csv'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `dans_daily_tracker_${y}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/* initial boot */
+function boot(){
+  initYear(yearSelect.value);
+  // try load if exists (but avoid alert on load)
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if(raw){
+    try{ data = JSON.parse(raw); }
+    catch(e){ initYear(yearSelect.value); }
+  } else {
+    initYear(yearSelect.value);
+  }
+  renderMonths();
+}
+
+boot();
+
+/* quick helpers to call saveAll externally */
+function saveAll(){ saveAll = saveAll || (()=>{}); } // noop to avoid linting
+// rebind actual save function
+function saveAll(){
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  alert("All data saved locally.");
+}
+function loadAllTrigger(){ loadAll(); }
+
+</script>
+</body>
+</html>
